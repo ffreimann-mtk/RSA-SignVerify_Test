@@ -1,0 +1,280 @@
+diff --git a/mini-gmp.c b/mini-gmp.c
+index 9f3812b3..ccd9dc30 100644
+--- a/mini-gmp.c
++++ b/mini-gmp.c
+@@ -47,7 +47,9 @@ see https://www.gnu.org/licenses/.  */
+ #include <limits.h>
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <stdint.h>
+ #include <string.h>
++#include <stdalign.h>
+ 
+ #include "mini-gmp.h"
+ 
+@@ -59,6 +61,190 @@ see https://www.gnu.org/licenses/.  */
+ #include <float.h>
+ #endif
+ 
++#ifdef USE_LOCAL_DYN_MEM_MANAGEMENT
++
++#define DYN_MEM_SIZE 11264
++
++#define DYN_MEM_STATE_FREE   0
++#define DYN_MEM_STATE_ALLOC  1
++
++#define DYN_MEM_ALIGN        8
++#define DYN_MEM_MIN_ALLOC   64
++
++typedef struct _mem_obj_t
++{
++    struct _mem_obj_t* next;
++    struct _mem_obj_t* prev;
++
++    uint16_t size;
++    uint16_t state;
++}   __attribute__ ((aligned (DYN_MEM_ALIGN))) mem_obj_t;                          /* Ensure structure size is a multiple of 8 Bytes. */
++
++static mem_obj_t* dyn_mem_head = NULL;
++
++static uint8_t dyn_mem [DYN_MEM_SIZE] __attribute__ ((aligned(DYN_MEM_ALIGN)));   /* Ensure 8 Byte allignment. */
++
++
++static void split_mem_block (mem_obj_t* mem_obj,
++                             size_t     size);
++static void concat_mem_block (mem_obj_t* mem_obj);
++
++static void  dyn_mem_init (void);
++static void* dyn_mem_alloc (size_t  size);
++static void* dyn_mem_realloc (void*   ptr,
++                              size_t  size);
++static void  dyn_mem_free (void*  ptr);
++
++static void split_mem_block (mem_obj_t* mem_obj,
++                             size_t     size)
++{
++    mem_obj_t* mem_obj_new = (mem_obj_t*) (((uint8_t*) mem_obj) + sizeof (mem_obj_t) + size);
++
++
++    mem_obj_new->size  = mem_obj->size - (sizeof (mem_obj_t) + size);
++    mem_obj_new->state = DYN_MEM_STATE_FREE;
++
++    mem_obj_new->next = mem_obj->next;
++    if (mem_obj_new->next != NULL)
++    {
++        (mem_obj_new->next)->prev = mem_obj_new;
++    }
++    mem_obj_new->prev = mem_obj;
++
++    mem_obj->next = mem_obj_new;
++    mem_obj->size = size;
++}
++
++static void concat_mem_block (mem_obj_t* mem_obj)
++{
++    mem_obj->size += sizeof (mem_obj_t) + (mem_obj->next)->size;
++
++    mem_obj->next = (mem_obj->next)->next;
++    if (mem_obj->next != NULL)
++    {
++        (mem_obj->next)->prev = mem_obj;
++    }
++}
++
++static void dyn_mem_init (void)
++{
++    if (dyn_mem_head == NULL)
++    {
++        dyn_mem_head = (mem_obj_t*) &(dyn_mem [0]);
++
++        dyn_mem_head->next  = NULL;
++        dyn_mem_head->prev  = NULL;
++        dyn_mem_head->size  = DYN_MEM_SIZE - sizeof (mem_obj_t);
++        dyn_mem_head->state = DYN_MEM_STATE_FREE;
++    }
++}
++
++static void* dyn_mem_alloc (size_t  size)
++{
++    mem_obj_t* mem_obj;
++    mem_obj_t* mem_obj_alloc = NULL;
++
++
++    dyn_mem_init ();
++
++    /* Align the size. */
++    if (size < DYN_MEM_MIN_ALLOC)
++    {
++        size = DYN_MEM_MIN_ALLOC;
++    }
++
++    size = (size + (DYN_MEM_ALIGN - 1)) & ~(DYN_MEM_ALIGN - 1);
++
++    /* Search for a suitable block. */
++    mem_obj = dyn_mem_head;
++    while (mem_obj != NULL)
++    {
++        if ((mem_obj->state == DYN_MEM_STATE_FREE)     &&
++            (mem_obj->size >= size)                    &&
++            ((mem_obj_alloc == NULL)                 ||
++             (mem_obj_alloc->size > mem_obj->size)))
++        {
++            mem_obj_alloc = mem_obj;
++        }
++
++        mem_obj = mem_obj->next;
++    }
++
++    if (mem_obj_alloc == NULL)
++    {
++        return (NULL);
++    }
++
++    /* Split block if possible. */
++    if (mem_obj_alloc->size > (size + sizeof (mem_obj_t) + DYN_MEM_MIN_ALLOC))
++    {
++        split_mem_block (mem_obj_alloc, size);
++    }
++
++    mem_obj_alloc->state = DYN_MEM_STATE_ALLOC;
++
++    return ((uint8_t*) mem_obj_alloc) + sizeof (mem_obj_t);
++}
++
++static void* dyn_mem_realloc (void*   ptr,
++                              size_t  size)
++{
++    void*      ptr_new;
++    mem_obj_t* mem_obj;
++
++
++    dyn_mem_init ();
++
++    if (ptr == NULL)
++    {
++        return (dyn_mem_alloc (size));
++    }
++
++    /* Align the size. */
++    size = (size + (DYN_MEM_MIN_ALLOC-1)) & ~(DYN_MEM_MIN_ALLOC - 1);
++
++    mem_obj = (mem_obj_t*) (((uint8_t*) ptr) - sizeof (mem_obj_t));
++
++    if (mem_obj->size >= size)
++    {
++        return (ptr);
++    }
++
++    ptr_new = dyn_mem_alloc (size);
++    if (ptr_new != NULL)
++    {
++        memcpy (ptr_new, ptr, mem_obj->size);
++        dyn_mem_free (ptr);
++    }
++
++    return (ptr_new);
++}
++
++static void dyn_mem_free (void*  ptr)
++{
++    if (ptr != NULL)
++    {
++        mem_obj_t* mem_obj = (mem_obj_t*) (((uint8_t*) ptr) - sizeof (mem_obj_t));
++
++        mem_obj->state = DYN_MEM_STATE_FREE;
++
++        /* Combine with next free block if possible. */
++        if ((mem_obj->next != NULL)                         &&
++            ((mem_obj->next)->state == DYN_MEM_STATE_FREE))
++        {
++            concat_mem_block (mem_obj);
++        }
++
++        /* Combine with previous free block if possible. */
++        if ((mem_obj->prev != NULL)                         &&
++            ((mem_obj->prev)->state == DYN_MEM_STATE_FREE))
++        {
++            concat_mem_block (mem_obj->prev);
++        }
++    }
++}
++#endif
++
+ 
+ /* Macros */
+ #define GMP_LIMB_BITS (sizeof(mp_limb_t) * CHAR_BIT)
+@@ -292,7 +478,10 @@ const int mp_bits_per_limb = GMP_LIMB_BITS;
+ static void
+ gmp_die (const char *msg)
+ {
++/* [ffr] 2026-03-16 */
++#if 0
+   fprintf (stderr, "%s\n", msg);
++#endif
+   abort();
+ }
+ 
+@@ -303,7 +492,11 @@ gmp_default_alloc (size_t size)
+ 
+   assert (size > 0);
+ 
++#ifdef USE_LOCAL_DYN_MEM_MANAGEMENT
++  p = dyn_mem_alloc (size);
++#else
+   p = malloc (size);
++#endif
+   if (!p)
+     gmp_die("gmp_default_alloc: Virtual memory exhausted.");
+ 
+@@ -315,7 +508,22 @@ gmp_default_realloc (void *old, size_t unused_old_size, size_t new_size)
+ {
+   void * p;
+ 
++/* [ffr] 2026-03-16 */
++#ifdef USE_LOCAL_DYN_MEM_MANAGEMENT
++  p = dyn_mem_realloc (old, new_size);
++#else
++#if 0
+   p = realloc (old, new_size);
++#else
++  p = malloc(new_size);
++  if (( p != NULL) &&
++      (old != NULL)) {
++    memcpy(p, old, unused_old_size);
++    free(old);
++    remove_alloc(old);
++  }
++#endif
++#endif
+ 
+   if (!p)
+     gmp_die("gmp_default_realloc: Virtual memory exhausted.");
+@@ -326,7 +534,11 @@ gmp_default_realloc (void *old, size_t unused_old_size, size_t new_size)
+ static void
+ gmp_default_free (void *p, size_t unused_size)
+ {
++#ifdef USE_LOCAL_DYN_MEM_MANAGEMENT
++  dyn_mem_free (p);
++#else
+   free (p);
++#endif
+ }
+ 
+ static void * (*gmp_allocate_func) (size_t) = gmp_default_alloc;
+@@ -4285,6 +4497,8 @@ mpz_sizeinbase (const mpz_t u, int base)
+   return ndigits;
+ }
+ 
++/* [ffr] 2026-03-16 */
++#if 0
+ char *
+ mpz_get_str (char *sp, int base, const mpz_t u)
+ {
+@@ -4487,6 +4701,7 @@ mpz_out_str (FILE *stream, int base, const mpz_t x)
+   gmp_free (str, len + 1);
+   return n;
+ }
++#endif
+ 
+ 
+ static int
