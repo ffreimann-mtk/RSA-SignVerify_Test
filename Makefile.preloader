@@ -1,0 +1,54 @@
+#
+# Build library for the preloader.
+#
+CC = arm-none-eabi-gcc
+AR = arm-none-eabi-ar
+RANLIB = arm-none-eabi-ranlib
+STRIP = arm-none-eabi-strip
+
+NAME = preloader
+
+CFLAGS = -march=armv7-a \
+		-fpic \
+        -mthumb \
+        -mfpu=neon \
+        -mfloat-abi=softfp \
+        -O2 \
+        -DNDEBUG=1 \
+        -DUSE_WITH_PRELOADER \
+        -DUSE_LOCAL_DYN_MEM_MANAGEMENT \
+        -I. \
+        -I./$(NETTLE_PATH)
+
+ARFLAGS = rcs
+
+BUILD_PATH = $(ROOT_BUILD_PATH)/$(NAME)
+
+OBJS = $(addprefix $(BUILD_PATH)/,$(addsuffix .o,$(basename $(SRCS))))
+
+
+.PHONY: all preface $(OBJS) lib clean
+
+all: preface $(OBJS) lib
+
+#
+# Build the components
+#
+preface:
+	@echo "**** Building $(BUILD_PATH)/$(PROJ_NAME)_$(NAME).a ..."
+
+$(OBJS):
+	@if [ ! -d $(dir $@) ]; then \
+		mkdir -p $(dir $@); \
+	fi
+	@echo "Building $@ ..."
+	@$(CC) $(CFLAGS) -c -o $@ $(addsuffix .c,$(basename $(subst $(BUILD_PATH)/,,$@)))
+
+lib:
+	@echo "Building $(BUILD_PATH)/$(PROJ_NAME)_$(NAME).a ..."
+	@$(AR) $(ARFLAGS) $(BUILD_PATH)/$(PROJ_NAME)_$(NAME).a $(OBJS)
+	@echo "**** Done ..."
+
+clean:
+	@rm -f $(OBJS)
+	@rm -f $(BUILD_PATH)/$(PROJ_NAME)_$(NAME).a

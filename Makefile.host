@@ -1,0 +1,46 @@
+#
+# Build for the host machine.
+#
+CC = gcc
+AR = ar
+RANLIB = ranlib
+STRIP = strip
+
+NAME = host
+
+CFLAGS = -fstack-protector-strong \
+    -g \
+    -DUSE_LOCAL_DYN_MEM_MANAGEMENT \
+    -I. \
+    -I./$(NETTLE_PATH)
+
+BUILD_PATH = $(ROOT_BUILD_PATH)/$(NAME)
+
+OBJS = $(addprefix $(BUILD_PATH)/,$(addsuffix .o,$(basename $(SRCS))))
+
+
+.PHONY: all preface $(OBJS) exe clean
+
+all: preface $(OBJS) exe
+
+#
+# Build the components
+#
+preface:
+	@echo "**** Building $(BUILD_PATH)/$(PROJ_NAME)_$(NAME) ..."
+
+$(OBJS):
+	@if [ ! -d $(dir $@) ]; then \
+		mkdir -p $(dir $@); \
+	fi
+	@echo "Building $@ ..."
+	@$(CC) $(CFLAGS) -c -o $@ $(addsuffix .c,$(basename $(subst $(BUILD_PATH)/,,$@)))
+
+exe:
+	@echo "Building $(BUILD_PATH)/$(PROJ_NAME)_$(NAME) ..."
+	@$(CC) $(CFLAGS) -o $(BUILD_PATH)/$(PROJ_NAME)_$(NAME) main.c $(OBJS)
+	@echo "**** Done ..."
+
+clean:
+	@rm -f $(OBJS)
+	@rm -f $(BUILD_PATH)/$(PROJ_NAME)_$(NAME)
